@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0f172a"><link rel="manifest" href="manifest.json"><link rel="icon" href="icon-192.png"><title>OMR Scanner</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#0f172a;color:#e2e8f0;font:15px system-ui,Segoe UI,Roboto,sans-serif;overflow:hidden}
+button{font:inherit;color:inherit;border:0;border-radius:10px;padding:10px 14px;background:#1e293b;cursor:pointer}
+button.p{background:#2563eb;color:#fff;font-weight:600} button.g{background:#16a34a;color:#fff;font-weight:600} button.r{background:#b91c1c;color:#fff}
+button:disabled{opacity:.4} button.on{outline:2px solid #38bdf8}
+.view{position:absolute;inset:0;display:none;flex-direction:column} .view.show{display:flex}
+.top{display:flex;gap:8px;align-items:center;padding:8px 10px;padding-top:max(8px,env(safe-area-inset-top));background:#0f172a;flex-wrap:wrap}
+.top .sp{flex:1}
+#stage{position:relative;flex:1;min-height:0;background:#000;overflow:hidden}
+#video,#ov{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+#msg{position:absolute;left:0;right:0;top:10px;text-align:center;pointer-events:none}
+#msg span{background:#000a;padding:6px 12px;border-radius:20px;font-weight:600}
+#flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .25s}
+.bot{display:flex;align-items:center;justify-content:space-around;padding:10px 10px 64px;background:#0f172a}
+#shutter{width:72px;height:72px;border-radius:50%;background:#fff;border:6px solid #38bdf8;padding:0}
+#shutter:active{transform:scale(.93)}
+.thumb{width:56px;height:56px;border-radius:8px;background:#1e293b center/cover;border:2px solid #334155;position:relative}
+.thumb b{position:absolute;right:-6px;top:-6px;background:#2563eb;border-radius:12px;padding:1px 7px;font-size:12px}
+.chip{display:inline-flex;align-items:center;gap:6px;background:#1e293b;border-radius:20px;padding:6px 12px}
+#grid{flex:1;overflow:auto;padding:10px;display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;align-content:start}
+.card{background:#1e293b;border-radius:10px;padding:6px;text-align:center}.card canvas{width:100%;border-radius:6px;background:#fff;display:block}
+.card.sel{outline:3px solid #38bdf8}
+.panel{background:#111827;padding:10px 12px 70px;border-top:1px solid #334155}
+.row{display:flex;align-items:center;gap:10px;margin:6px 0}.row label{width:92px;flex:none}.row input[type=range]{flex:1}.row output{width:42px;text-align:right}
+#edit{flex:1;position:relative;min-height:0;background:#000}#edit canvas{position:absolute;inset:0;width:100%;height:100%}
+.seg{display:flex;gap:6px;flex-wrap:wrap}
+#busy{position:absolute;inset:0;background:#000b;display:none;align-items:center;justify-content:center;font-size:18px;z-index:9}
+a.dl{display:block;margin:6px 0}
+</style></head><body>
+
+<!-- CAMERA -->
+<div class="view show" id="vCam">
+ <div class="top">
+  <button id="bAuto" class="on">Auto capture: on</button>
+  <button id="bTorch" style="display:none">Light</button>
+  <button id="bImport">From gallery</button>
+  <span class="sp"></span>
+  <button id="bDone" class="p">Pages <span id="nPages">0</span> ›</button>
+ </div>
+ <div id="stage"><video id="video" playsinline muted></video><canvas id="ov"></canvas><div id="msg"><span>Starting camera…</span></div><div id="flash"></div></div>
+ <div class="bot">
+  <div class="thumb" id="lastThumb" style="visibility:hidden"><b id="lastN">0</b></div>
+  <button id="shutter" aria-label="Capture"></button>
+  <button id="bNoCam" style="visibility:hidden">Camera?</button>
+ </div>
+</div>
+
+<!-- REVIEW -->
+<div class="view" id="vRev">
+ <div class="top"><button id="bBack">‹ Camera</button><span class="sp"></span><button id="bExport" class="g">Save…</button></div>
+ <div id="grid"></div>
+ <div class="panel" id="revPanel">
+  <div class="seg" style="margin-bottom:6px">
+   <button id="bEditCorners">Adjust corners</button><button id="bRetake">Retake</button><button id="bDel" class="r">Delete</button>
+   <button id="bUp">◀ Move</button><button id="bDown">Move ▶</button>
+  </div>
+  <div class="seg" id="modes" style="margin:6px 0">
+   <button data-m="omr">OMR (clean B&amp;W)</button><button data-m="gray">Grayscale</button><button data-m="color">Colour</button>
+  </div>
+  <div class="row"><label>Brightness</label><input type="range" id="sB" min="-80" max="80" step="1"><output id="oB"></output></div>
+  <div class="row"><label>Contrast</label><input type="range" id="sC" min="50" max="250" step="1"><output id="oC"></output></div>
+  <div class="row"><label>Sharpness</label><input type="range" id="sS" min="0" max="200" step="1"><output id="oS"></output></div>
+  <div class="row"><label>Whiten page</label><input type="checkbox" id="cFlat"> <span style="opacity:.7">removes shadows and uneven light</span> <span class="sp"></span><button id="bReset">Reset</button></div>
+  <div style="opacity:.7;font-size:13px">Settings apply to all pages, so every sheet is treated the same way.</div>
+ </div>
+</div>
+
+<!-- CORNER EDIT -->
+<div class="view" id="vEdit">
+ <div class="top"><button id="eCancel">Cancel</button><span class="sp">Drag the 4 corners to the page corners</span><button id="eAuto">Auto</button><button id="eOk" class="p">Done</button></div>
+ <div id="edit"><canvas id="ec"></canvas></div><div class="bot" style="padding-bottom:70px"></div>
+</div>
+
+<!-- EXPORT -->
+<div class="view" id="vExp">
+ <div class="top"><button id="xBack">‹ Back</button></div>
+ <div style="padding:14px;overflow:auto;flex:1">
+  <h3 style="margin:0 0 8px">Save <span id="xN"></span> pages</h3>
+  <div class="row"><label>Name</label><input id="xName" value="omr_scan" style="flex:1;padding:8px;border-radius:8px;border:0;background:#1e293b;color:#fff"></div>
+  <div class="row"><label>Size</label><div class="seg" id="xQ"><button data-q="1654">Standard 1654 px</button><button data-q="2200">High 2200 px</button></div></div>
+  <div class="row"><label>Format</label><div class="seg" id="xF"><button data-f="pdf">One PDF (all pages)</button><button data-f="zip">Separate images (ZIP)</button><button data-f="imgs">Separate images (one by one)</button></div></div>
+  <div class="row"><label>Image type</label><div class="seg" id="xT"><button data-t="jpg">JPG (small)</button><button data-t="png">PNG (sharpest)</button></div></div>
+  <div style="margin-top:10px"><button id="xGo" class="g">Create file</button> <button id="xShare" style="display:none">Share…</button></div>
+  <div id="xOut" style="margin-top:12px"></div>
+  <p style="opacity:.7;font-size:13px">For the OMR checker use PNG or JPG images, or the PDF. Keep the pages of one paper together, in the same order.</p>
+ </div>
+</div>
+<div id="busy"><span id="busyT">Working…</span></div>
+<input type="file" id="fIn" accept="image/*" multiple style="display:none">
+<input type="file" id="fCam" accept="image/*" capture="environment" style="display:none">
+
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const S={pages:[],sel:-1,auto:true,mode:"omr",bright:0,contrast:100,sharp:45,flat:true,fmt:"pdf",q:1654,typ:"jpg",retake:-1};
+try{Object.assign(S,JSON.parse(localStorage.getItem("omrscan")||"{}"),{pages:[],sel:-1,retake:-1})}catch(e){}
+const save=()=>{try{localStorage.setItem("omrscan",JSON.stringify({auto:S.auto,mode:S.mode,bright:S.bright,contrast:S.contrast,sharp:S.sharp,flat:S.flat,fmt:S.fmt,q:S.q,typ:S.typ}))}catch(e){}};
+
+/* ---------------- page finding ---------------- */
+const Det=(()=>{
+  let cv=null,g=null;
+  function detect(src,size){
+    const W0=src.videoWidth||src.width,H0=src.videoHeight||src.height;
+    if(!W0)return null;
+    const s=size/Math.max(W0,H0),w=Math.max(8,Math.round(W0*s)),h=Math.max(8,Math.round(H0*s));
+    if(!cv){cv=document.createElement("canvas");g=cv.getContext("2d",{willReadFrequently:true})}
+    cv.width=w;cv.height=h;g.drawImage(src,0,0,w,h);
+    const d=g.getImageData(0,0,w,h).data,n=w*h;
+    let a=new Float32Array(n),b=new Float32Array(n);
+    for(let i=0;i<n;i++)a[i]=.299*d[4*i]+.587*d[4*i+1]+.114*d[4*i+2];
+    for(let p=0;p<2;p++){ // 3x3 box blur, twice (separable)
+      for(let y=0;y<h;y++)for(let x=0;x<w;x++){const x0=x>0?x-1:x,x1=x<w-1?x+1:x;b[y*w+x]=(a[y*w+x0]+a[y*w+x]+a[y*w+x1])/3}
+      for(let y=0;y<h;y++){const y0=y>0?y-1:y,y1=y<h-1?y+1:y;for(let x=0;x<w;x++)a[y*w+x]=(b[y0*w+x]+b[y*w+x]+b[y1*w+x])/3}
+    }
+    const hist=new Float64Array(256);for(let i=0;i<n;i++)hist[a[i]|0]++;
+    let sum=0;for(let i=0;i<256;i++)sum+=i*hist[i];
+    let wB=0,sB=0,best=0,thr=128,sep=0,mFb=0;
+    for(let t=0;t<256;t++){wB+=hist[t];if(!wB)continue;const wF=n-wB;if(!wF)break;sB+=t*hist[t];const mB=sB/wB,mF=(sum-sB)/wF,v=wB*wF*(mB-mF)*(mB-mF);if(v>best){best=v;thr=t;sep=mF-mB;mFb=mF}}
+    const mask=new Uint8Array(n);for(let i=0;i<n;i++)mask[i]=a[i]>thr?1:0;
+    const lab=new Int32Array(n),st=new Int32Array(n);let bestN=0,bestId=0,id=0;
+    for(let i=0;i<n;i++){
+      if(!mask[i]||lab[i])continue;id++;let sp=0,c=0;st[sp++]=i;lab[i]=id;
+      while(sp){const p=st[--sp];c++;const x=p%w;
+        if(x>0&&mask[p-1]&&!lab[p-1]){lab[p-1]=id;st[sp++]=p-1}
+        if(x<w-1&&mask[p+1]&&!lab[p+1]){lab[p+1]=id;st[sp++]=p+1}
+        if(p>=w&&mask[p-w]&&!lab[p-w]){lab[p-w]=id;st[sp++]=p-w}
+        if(p<n-w&&mask[p+w]&&!lab[p+w]){lab[p+w]=id;st[sp++]=p+w}}
+      if(c>bestN){bestN=c;bestId=id}
+    }
+    const inset=[[.04*W0,.04*H0],[.96*W0,.04*H0],[.96*W0,.96*H0],[.04*W0,.96*H0]];
+    if(bestN<.18*n||sep<45||mFb<105)return{corners:inset,found:false,good:false};   // no clearly brighter sheet on a darker background
+    let tl,tr,br,bl,mnS=1e9,mxS=-1e9,mnD=1e9,mxD=-1e9;
+    for(let i=0;i<n;i++){if(lab[i]!==bestId)continue;const x=i%w,y=(i/w)|0,sm=x+y,df=x-y;
+      if(sm<mnS){mnS=sm;tl=[x,y]}if(sm>mxS){mxS=sm;br=[x,y]}if(df>mxD){mxD=df;tr=[x,y]}if(df<mnD){mnD=df;bl=[x,y]}}
+    const k=1/s,cs=[tl,tr,br,bl].map(p=>[p[0]*k,p[1]*k]);
+    const area=Math.abs(cs.reduce((t,p,i)=>{const q=cs[(i+1)%4];return t+p[0]*q[1]-q[0]*p[1]},0))/2;
+    const fill=bestN*k*k/area;                       // how much of the quadrilateral is paper (a clean rectangle: ~1)
+    const dd=(p,q)=>Math.hypot(p[0]-q[0],p[1]-q[1]);
+    const wq=(dd(cs[0],cs[1])+dd(cs[3],cs[2]))/2,hq=(dd(cs[0],cs[3])+dd(cs[1],cs[2]))/2,asp=Math.max(wq,hq)/Math.min(wq,hq);
+    const edges=[0,1,2,3].map(i=>dd(cs[i],cs[(i+1)%4]));
+    const opp=Math.min(edges[0],edges[2])/Math.max(edges[0],edges[2])>.75&&Math.min(edges[1],edges[3])/Math.max(edges[1],edges[3])>.75;
+    const touch=cs.some(p=>p[0]<.003*W0||p[1]<.003*H0||p[0]>.997*W0||p[1]>.997*H0);
+    const ok=area>.22*W0*H0&&fill>.86&&asp>1.15&&asp<1.75&&opp;
+    return{corners:area>.12*W0*H0?cs:inset,found:area>.12*W0*H0,good:ok,fill,asp,touch};
+  }
+  return{detect};
+})();
+
+/* ---------------- straighten ---------------- */
+function solve8(A,bv){const n=8,M=A.map((r,i)=>r.concat([bv[i]]));
+  for(let c=0;c<n;c++){let p=c;for(let r=c+1;r<n;r++)if(Math.abs(M[r][c])>Math.abs(M[p][c]))p=r;[M[c],M[p]]=[M[p],M[c]];
+    for(let r=c+1;r<n;r++){const f=M[r][c]/M[c][c];for(let k=c;k<=n;k++)M[r][k]-=f*M[c][k]}}
+  const x=new Array(n).fill(0);for(let r=n-1;r>=0;r--){let t=M[r][n];for(let k=r+1;k<n;k++)t-=M[r][k]*x[k];x[r]=t/M[r][r]}return x}
+function pageSize(c,outW){const d=(p,q)=>Math.hypot(p[0]-q[0],p[1]-q[1]);const wq=(d(c[0],c[1])+d(c[3],c[2]))/2,hq=(d(c[0],c[3])+d(c[1],c[2]))/2;
+  let r=hq/wq;if(Math.abs(r-1.414)<.2)r=1.414;else if(Math.abs(r-.707)<.12)r=.707;return[outW,Math.round(outW*r)]}
+function warp(srcData,sw,sh,c,W,H){ // output WxH RGBA from quad c (tl,tr,br,bl) of the source
+  const O=[[0,0],[W,0],[W,H],[0,H]],A=[],bv=[];
+  for(let i=0;i<4;i++){const[u,v]=O[i],[x,y]=c[i];A.push([u,v,1,0,0,0,-u*x,-v*x]);bv.push(x);A.push([0,0,0,u,v,1,-u*y,-v*y]);bv.push(y)}
+  const h=solve8(A,bv),out=new Uint8ClampedArray(W*H*4);let o=0;
+  for(let v=0;v<H;v++){for(let u=0;u<W;u++){
+    const z=h[6]*u+h[7]*v+1,x=(h[0]*u+h[1]*v+h[2])/z,y=(h[3]*u+h[4]*v+h[5])/z;
+    let x0=Math.floor(x),y0=Math.floor(y);
+    if(x0<0)x0=0;else if(x0>sw-2)x0=sw-2;if(y0<0)y0=0;else if(y0>sh-2)y0=sh-2;
+    const fx=Math.min(1,Math.max(0,x-x0)),fy=Math.min(1,Math.max(0,y-y0)),p=(y0*sw+x0)*4,q=p+sw*4;
+    const w00=(1-fx)*(1-fy),w10=fx*(1-fy),w01=(1-fx)*fy,w11=fx*fy;
+    out[o]=srcData[p]*w00+srcData[p+4]*w10+srcData[q]*w01+srcData[q+4]*w11;
+    out[o+1]=srcData[p+1]*w00+srcData[p+5]*w10+srcData[q+1]*w01+srcData[q+5]*w11;
+    out[o+2]=srcData[p+2]*w00+srcData[p+6]*w10+srcData[q+2]*w01+srcData[q+6]*w11;out[o+3]=255;o+=4}}
+  return new ImageData(out,W,H)}
+
+/* ---------------- tuning for the OMR checker ---------------- */
+function boxBlur(src,w,h,r){ // separable running-sum blur on Float32Array
+  const t=new Float32Array(w*h),o=new Float32Array(w*h),d=2*r+1;
+  for(let y=0;y<h;y++){let s=0;const b=y*w;for(let x=-r;x<=r;x++)s+=src[b+Math.min(w-1,Math.max(0,x))];
+    for(let x=0;x<w;x++){t[b+x]=s/d;s+=src[b+Math.min(w-1,x+r+1)]-src[b+Math.max(0,x-r)]}}
+  for(let x=0;x<w;x++){let s=0;for(let y=-r;y<=r;y++)s+=t[Math.min(h-1,Math.max(0,y))*w+x];
+    for(let y=0;y<h;y++){o[y*w+x]=s/d;s+=t[Math.min(h-1,y+r+1)*w+x]-t[Math.max(0,y-r)*w+x]}}
+  return o}
+function tune(img,P){ // img ImageData (warped page) -> ImageData after mode / whiten / brightness / contrast / sharpness
+  const w=img.width,h=img.height,n=w*h,d=img.data;
+  const gray=new Float32Array(n);for(let i=0;i<n;i++)gray[i]=.299*d[4*i]+.587*d[4*i+1]+.114*d[4*i+2];
+  let gain=null;
+  if(P.flat){ // paper white estimated from a coarse map of the brightest values, then every pixel is divided by it
+    const f=Math.max(4,Math.round(w/160)),bw=Math.ceil(w/f),bh=Math.ceil(h/f),m=new Float32Array(bw*bh);
+    for(let by=0;by<bh;by++)for(let bx=0;bx<bw;bx++){let mx=0;for(let y=by*f;y<Math.min(h,by*f+f);y++)for(let x=bx*f;x<Math.min(w,bx*f+f);x++){const v=gray[y*w+x];if(v>mx)mx=v}m[by*bw+bx]=mx}
+    const sm=boxBlur(m,bw,bh,2);gain=new Float32Array(n);
+    for(let y=0;y<h;y++){const fy=Math.min(bh-1.001,y/f),y0=fy|0,ty=fy-y0;for(let x=0;x<w;x++){const fx=Math.min(bw-1.001,x/f),x0=fx|0,tx=fx-x0;
+      const v=(sm[y0*bw+x0]*(1-tx)+sm[y0*bw+x0+1]*tx)*(1-ty)+(sm[(y0+1)*bw+x0]*(1-tx)+sm[(y0+1)*bw+x0+1]*tx)*ty;gain[y*w+x]=255/Math.max(60,v)}}
+  }
+  let lo=0,hi=255;
+  if(P.mode==="omr"){ // black point / white point from the page itself: ink -> black, paper -> white
+    const hist=new Uint32Array(256);for(let i=0;i<n;i+=3){const v=Math.min(255,gray[i]*(gain?gain[i]:1));hist[v|0]++}
+    const tot=n/3;let c=0;for(let i=0;i<256;i++){c+=hist[i];if(c>.015*tot){lo=i;break}}
+    lo=Math.min(lo,150);hi=Math.max(lo+40,215);
+  }
+  const k=P.contrast/100,br=P.bright,sc=255/(hi-lo);
+  const lut=new Uint8ClampedArray(256);
+  for(let i=0;i<256;i++){let v=(i-lo)*sc;v=(v-128)*k+128+br;lut[i]=v}
+  const V=new Float32Array(n);
+  for(let i=0;i<n;i++){const v=Math.min(255,Math.max(0,gray[i]*(gain?gain[i]:1)));V[i]=P.mode==="color"?v:lut[v|0]}
+  let amt=P.sharp/100,B=null;if(amt>0)B=boxBlur(V,w,h,Math.max(1,Math.round(w/900)));
+  const out=new Uint8ClampedArray(n*4);
+  for(let i=0;i<n;i++){
+    let v=V[i];if(B)v+=amt*(v-B[i])*1.6;
+    if(P.mode==="color"){ // keep colour: scale each channel by the same factor the grey value got
+      const g0=gray[i]||1,m=(gain?gain[i]:1),L=lut[Math.min(255,Math.max(0,(g0*m)|0))],r=(v-V[i])+L,f=Math.min(4,L/Math.max(1,g0*m));
+      out[4*i]=d[4*i]*m*f+(v-V[i]);out[4*i+1]=d[4*i+1]*m*f+(v-V[i]);out[4*i+2]=d[4*i+2]*m*f+(v-V[i]);
+    }else{out[4*i]=out[4*i+1]=out[4*i+2]=v}
+    out[4*i+3]=255}
+  return new ImageData(out,w,h)}
+const P=()=>({mode:S.mode,bright:S.bright,contrast:S.contrast,sharp:S.sharp,flat:S.flat});
+
+/* ---------------- files: JPEG / ZIP / PDF written by hand ---------------- */
+const crcT=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0}return t})();
+const crc32=u=>{let c=~0;for(let i=0;i<u.length;i++)c=crcT[(c^u[i])&255]^(c>>>8);return(~c)>>>0};
+function makeZip(files){ // [{name,data:Uint8Array}] stored (no compression)
+  const enc=new TextEncoder(),parts=[],cd=[];let off=0;
+  const u16=v=>[v&255,v>>8&255],u32=v=>[v&255,v>>8&255,v>>16&255,v>>24&255];
+  for(const f of files){const nm=enc.encode(f.name),c=crc32(f.data);
+    const lh=new Uint8Array([0x50,0x4b,3,4,20,0,0,8,0,0,0,0,0x21,0,...u32(c),...u32(f.data.length),...u32(f.data.length),...u16(nm.length),0,0,...nm]);
+    parts.push(lh,f.data);
+    cd.push(new Uint8Array([0x50,0x4b,1,2,20,0,20,0,0,8,0,0,0,0,0x21,0,...u32(c),...u32(f.data.length),...u32(f.data.length),...u16(nm.length),0,0,0,0,0,0,0,0,0,0,0,0,...u32(off),...nm]));
+    off+=lh.length+f.data.length}
+  const cdSize=cd.reduce((t,a)=>t+a.length,0);
+  parts.push(...cd,new Uint8Array([0x50,0x4b,5,6,0,0,0,0,...u16(files.length),...u16(files.length),...u32(cdSize),...u32(off),0,0]));
+  return new Blob(parts,{type:"application/zip"})}
+function makePdf(jpegs){ // [{data:Uint8Array,w,h}] each JPEG becomes one A4-shaped page at 200 dpi
+  const enc=new TextEncoder(),chunks=[],offs=[];let len=0;
+  const add=x=>{const u=typeof x==="string"?enc.encode(x):x;chunks.push(u);len+=u.length};
+  const obj=(n,body)=>{offs[n]=len;add(n+" 0 obj\n"+body+"\nendobj\n")};
+  add("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");const N=jpegs.length;
+  obj(1,"<< /Type /Catalog /Pages 2 0 R >>");
+  obj(2,"<< /Type /Pages /Kids ["+jpegs.map((_,i)=>(3+i*3)+" 0 R").join(" ")+"] /Count "+N+" >>");
+  jpegs.forEach((j,i)=>{const pn=3+i*3,pw=(j.w*72/200).toFixed(2),ph=(j.h*72/200).toFixed(2);
+    obj(pn,"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 "+pw+" "+ph+"] /Resources << /XObject << /Im0 "+(pn+1)+" 0 R >> >> /Contents "+(pn+2)+" 0 R >>");
+    offs[pn+1]=len;add((pn+1)+" 0 obj\n<< /Type /XObject /Subtype /Image /Width "+j.w+" /Height "+j.h+" /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length "+j.data.length+" >>\nstream\n");add(j.data);add("\nendstream\nendobj\n");
+    const cs="q "+pw+" 0 0 "+ph+" 0 0 cm /Im0 Do Q";obj(pn+2,"<< /Length "+cs.length+" >>\nstream\n"+cs+"\nendstream")});
+  const xr=len,tot=3+N*3;add("xref\n0 "+tot+"\n0000000000 65535 f \n");
+  for(let i=1;i<tot;i++)add(String(offs[i]).padStart(10,"0")+" 00000 n \n");
+  add("trailer\n<< /Size "+tot+" /Root 1 0 R >>\nstartxref\n"+xr+"\n%%EOF");
+  return new Blob(chunks,{type:"application/pdf"})}
+
+/* ---------------- pages ---------------- */
+const busy=(t)=>{$("busyT").textContent=t||"Working…";$("busy").style.display=t===false?"none":"flex"};
+const tick=()=>new Promise(r=>setTimeout(r,16));
+async function grabFull(srcEl){ // full resolution frame -> {blob,w,h}
+  const w=srcEl.videoWidth||srcEl.naturalWidth||srcEl.width,h=srcEl.videoHeight||srcEl.naturalHeight||srcEl.height;
+  const c=document.createElement("canvas");c.width=w;c.height=h;c.getContext("2d").drawImage(srcEl,0,0,w,h);
+  const blob=await new Promise(r=>c.toBlob(r,"image/jpeg",.93));return{blob,w,h,canvas:c}}
+async function addPage(srcEl,corners,replace){
+  const fr=await grabFull(srcEl);
+  const det=corners?{corners,good:true}:Det.detect(fr.canvas,360);
+  const pg={blob:fr.blob,w:fr.w,h:fr.h,corners:det.corners,prev:null};
+  await makePreview(pg,fr.canvas);
+  if(replace>=0&&replace<S.pages.length)S.pages[replace]=pg;else S.pages.push(pg);
+  refreshCount();return pg}
+async function makePreview(pg,canvas){ // small tuned picture for the lists and the sliders
+  if(!canvas){const bmp=await createImageBitmap(pg.blob);canvas=document.createElement("canvas");canvas.width=pg.w;canvas.height=pg.h;canvas.getContext("2d").drawImage(bmp,0,0)}
+  const full=canvas.getContext("2d").getImageData(0,0,pg.w,pg.h),[W,H]=pageSize(pg.corners,640);
+  pg.warped=warp(full.data,pg.w,pg.h,pg.corners,W,H);pg.prev=tune(pg.warped,P())}
+function refreshCount(){const n=S.pages.length;$("nPages").textContent=n;const t=$("lastThumb");t.style.visibility=n?"visible":"hidden";$("lastN").textContent=n;
+  if(n){const pg=S.pages[n-1];const c=document.createElement("canvas");c.width=pg.prev.width;c.height=pg.prev.height;c.getContext("2d").putImageData(pg.prev,0,0);t.style.backgroundImage="url("+c.toDataURL("image/jpeg",.5)+")"}}
+
+/* ---------------- camera ---------------- */
+let stream=null,track=null,loopOn=false,stable=0,lastC=null,armed=true,lostFor=0,capturing=false;
+const video=$("video"),ov=$("ov"),octx=ov.getContext("2d");
+function say(t){$("msg").firstChild.textContent=t;$("msg").style.display=t?"block":"none"}
+async function startCam(){
+  say("Starting camera…");
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:3840},height:{ideal:2160},focusMode:"continuous"},audio:false});
+  }catch(e){say("Camera not available here. Use “From gallery” (or the phone camera) instead.");$("bNoCam").style.visibility="visible";return}
+  video.srcObject=stream;await video.play().catch(()=>{});track=stream.getVideoTracks()[0];
+  try{const cap=track.getCapabilities&&track.getCapabilities();if(cap&&cap.torch)$("bTorch").style.display="";
+    if(cap&&cap.focusMode&&cap.focusMode.includes("continuous"))await track.applyConstraints({advanced:[{focusMode:"continuous"}]})}catch(e){}
+  say("Show the whole page");loopOn=true;loop()}
+function stopCam(){loopOn=false;if(stream){stream.getTracks().forEach(t=>t.stop());stream=null}}
+function drawOverlay(res,prog){
+  const r=ov.getBoundingClientRect(),dpr=window.devicePixelRatio||1;if(ov.width!==Math.round(r.width*dpr)){ov.width=Math.round(r.width*dpr);ov.height=Math.round(r.height*dpr)}
+  octx.clearRect(0,0,ov.width,ov.height);if(!res||!res.found)return;
+  const vw=video.videoWidth,vh=video.videoHeight,sc=Math.min(ov.width/vw,ov.height/vh),ox=(ov.width-vw*sc)/2,oy=(ov.height-vh*sc)/2;
+  octx.beginPath();res.corners.forEach((p,i)=>{const x=ox+p[0]*sc,y=oy+p[1]*sc;i?octx.lineTo(x,y):octx.moveTo(x,y)});octx.closePath();
+  octx.fillStyle=res.good?"rgba(34,197,94,"+(.12+.25*prog)+")":"rgba(250,204,21,.12)";octx.fill();
+  octx.lineWidth=5*dpr;octx.strokeStyle=res.good?"#22c55e":"#facc15";octx.stroke()}
+function movedAmount(a,b){if(!a)return 1e9;const D=Math.hypot(video.videoWidth,video.videoHeight);return Math.max(...a.map((p,i)=>Math.hypot(p[0]-b[i][0],p[1]-b[i][1])))/D}
+async function loop(){
+  while(loopOn){
+    const t0=performance.now();
+    if(video.readyState>=2&&$("vCam").classList.contains("show")&&!capturing){
+      const res=Det.detect(video,200);
+      if(res){
+        if(!res.found){lostFor++;stable=0;lastC=null;if(lostFor>6)armed=true;say(armed?"Show the whole page":"Next page…")}
+        else{
+          lostFor=0;const mv=movedAmount(lastC,res.corners);
+          if(!armed&&movedAmount(S.lastCap||null,res.corners)>.12)armed=true;
+          if(res.good){stable=mv<.012?stable+1:1;lastC=res.corners}else{stable=0;lastC=res.corners}
+          const need=5;
+          if(!res.good)say(res.touch?"Move back: the whole page must be inside":"Fit the page inside the frame");
+          else if(!armed)say("Captured. Show the next page");
+          else if(S.auto)say(stable>=need?"Hold still…":"Hold steady…");else say("Ready – press the button");
+          drawOverlay(res,Math.min(1,stable/need));
+          if(S.auto&&armed&&res.good&&stable>=need)await capture(res.corners,true);
+        }
+        if(!res.found)drawOverlay(null,0)
+      }
+    }
+    const dt=performance.now()-t0;await new Promise(r=>setTimeout(r,Math.max(10,70-dt)))}}
+async function capture(corners,isAuto){
+  if(capturing)return;capturing=true;
+  try{
+    const f=$("flash");f.style.opacity=.7;setTimeout(()=>f.style.opacity=0,120);if(navigator.vibrate)navigator.vibrate(30);
+    const pg=await addPage(video,corners||null,S.retake);
+    S.lastCap=pg.corners;armed=false;stable=0;
+    if(S.retake>=0){S.sel=S.retake;S.retake=-1;stopCam();show("vRev");renderGrid();return}
+    say("Page "+S.pages.length+" saved")
+  }finally{capturing=false}}
+$("shutter").onclick=()=>{if(!video.videoWidth){$("fCam").click();return}capture(null,false)};
+$("bAuto").onclick=()=>{S.auto=!S.auto;$("bAuto").textContent="Auto capture: "+(S.auto?"on":"off");$("bAuto").classList.toggle("on",S.auto);save()};
+$("bTorch").onclick=async()=>{try{S.torch=!S.torch;await track.applyConstraints({advanced:[{torch:S.torch}]});$("bTorch").classList.toggle("on",S.torch)}catch(e){}};
+$("bImport").onclick=()=>$("fIn").click();$("bNoCam").onclick=()=>$("fCam").click();
+async function importFiles(files){
+  busy("Straightening pages…");await tick();
+  for(const f of files){const bmp=await createImageBitmap(f);await addPage(bmp,null,-1);bmp.close&&bmp.close();await tick()}
+  busy(false);if(!stream||true){S.sel=S.pages.length-1;stopCam();show("vRev");renderGrid()}}
+$("fIn").onchange=e=>{const f=[...e.target.files];e.target.value="";if(f.length)importFiles(f)};
+$("fCam").onchange=e=>{const f=[...e.target.files];e.target.value="";if(f.length)importFiles(f)};
+$("bDone").onclick=()=>{stopCam();S.sel=S.pages.length-1;show("vRev");renderGrid()};
+
+/* ---------------- views ---------------- */
+function show(id){document.querySelectorAll(".view").forEach(v=>v.classList.toggle("show",v.id===id))}
+function paintCard(c,img){c.width=img.width;c.height=img.height;c.getContext("2d").putImageData(img,0,0)}
+function renderGrid(){
+  const g=$("grid");g.innerHTML="";
+  S.pages.forEach((pg,i)=>{const d=document.createElement("div");d.className="card"+(i===S.sel?" sel":"");
+    const c=document.createElement("canvas");paintCard(c,pg.prev);d.append(c,document.createTextNode("Page "+(i+1)));d.onclick=()=>{S.sel=i;renderGrid()};g.append(d)});
+  const has=S.sel>=0&&S.sel<S.pages.length;
+  ["bEditCorners","bRetake","bDel","bUp","bDown"].forEach(b=>$(b).disabled=!has);$("bExport").disabled=!S.pages.length;
+  document.querySelectorAll("#modes button").forEach(b=>b.classList.toggle("on",b.dataset.m===S.mode));
+  $("sB").value=S.bright;$("sC").value=S.contrast;$("sS").value=S.sharp;$("cFlat").checked=S.flat;syncOut()}
+function syncOut(){$("oB").textContent=S.bright;$("oC").textContent=S.contrast+"%";$("oS").textContent=S.sharp}
+let rt=0;function retune(){syncOut();save();clearTimeout(rt);rt=setTimeout(()=>{S.pages.forEach(pg=>pg.prev=tune(pg.warped,P()));
+  const cs=document.querySelectorAll("#grid canvas");S.pages.forEach((pg,i)=>cs[i]&&paintCard(cs[i],pg.prev))},40)}
+$("sB").oninput=e=>{S.bright=+e.target.value;retune()};$("sC").oninput=e=>{S.contrast=+e.target.value;retune()};$("sS").oninput=e=>{S.sharp=+e.target.value;retune()};
+$("cFlat").onchange=e=>{S.flat=e.target.checked;retune()};
+document.querySelectorAll("#modes button").forEach(b=>b.onclick=()=>{S.mode=b.dataset.m;document.querySelectorAll("#modes button").forEach(x=>x.classList.toggle("on",x===b));retune()});
+$("bReset").onclick=()=>{S.bright=0;S.contrast=100;S.sharp=45;S.flat=true;S.mode="omr";renderGrid();retune()};
+$("bBack").onclick=()=>{show("vCam");armed=true;S.retake=-1;startCam()};
+$("bDel").onclick=()=>{S.pages.splice(S.sel,1);S.sel=Math.min(S.sel,S.pages.length-1);refreshCount();renderGrid()};
+$("bUp").onclick=()=>{const i=S.sel;if(i>0){[S.pages[i-1],S.pages[i]]=[S.pages[i],S.pages[i-1]];S.sel--;renderGrid()}};
+$("bDown").onclick=()=>{const i=S.sel;if(i<S.pages.length-1){[S.pages[i+1],S.pages[i]]=[S.pages[i],S.pages[i+1]];S.sel++;renderGrid()}};
+$("bRetake").onclick=()=>{S.retake=S.sel;show("vCam");armed=true;startCam()};
+
+/* corner editor */
+let ed=null;
+$("bEditCorners").onclick=async()=>{const pg=S.pages[S.sel];busy("Opening…");await tick();
+  const bmp=await createImageBitmap(pg.blob);ed={pg,bmp,c:pg.corners.map(p=>p.slice()),drag:-1};busy(false);show("vEdit");drawEd()};
+function edGeom(){const c=$("ec"),r=c.getBoundingClientRect(),dpr=window.devicePixelRatio||1;c.width=Math.round(r.width*dpr);c.height=Math.round(r.height*dpr);
+  const sc=Math.min(c.width/ed.pg.w,c.height/ed.pg.h);return{c,sc,ox:(c.width-ed.pg.w*sc)/2,oy:(c.height-ed.pg.h*sc)/2,dpr}}
+function drawEd(){if(!ed)return;const{c,sc,ox,oy,dpr}=edGeom(),g=c.getContext("2d");g.clearRect(0,0,c.width,c.height);g.drawImage(ed.bmp,ox,oy,ed.pg.w*sc,ed.pg.h*sc);
+  g.beginPath();ed.c.forEach((p,i)=>{const x=ox+p[0]*sc,y=oy+p[1]*sc;i?g.lineTo(x,y):g.moveTo(x,y)});g.closePath();g.fillStyle="rgba(56,189,248,.15)";g.fill();g.lineWidth=3*dpr;g.strokeStyle="#38bdf8";g.stroke();
+  ed.c.forEach(p=>{g.beginPath();g.arc(ox+p[0]*sc,oy+p[1]*sc,16*dpr,0,7);g.fillStyle="#38bdf8";g.fill();g.strokeStyle="#fff";g.stroke()})}
+function edPt(e){const{c,sc,ox,oy,dpr}=edGeom(),r=c.getBoundingClientRect();return{x:((e.clientX-r.left)*dpr-ox)/sc,y:((e.clientY-r.top)*dpr-oy)/sc,sc,dpr}}
+$("ec").onpointerdown=e=>{if(!ed)return;const q=edPt(e);let b=-1,bd=1e9;ed.c.forEach((p,i)=>{const d=Math.hypot(p[0]-q.x,p[1]-q.y);if(d<bd){bd=d;b=i}});
+  if(bd*q.sc/q.dpr<44){ed.drag=b;$("ec").setPointerCapture(e.pointerId)}};
+$("ec").onpointermove=e=>{if(!ed||ed.drag<0)return;const q=edPt(e);ed.c[ed.drag]=[Math.min(ed.pg.w,Math.max(0,q.x)),Math.min(ed.pg.h,Math.max(0,q.y))];drawEd()};
+$("ec").onpointerup=()=>{if(ed)ed.drag=-1};
+$("eAuto").onclick=()=>{const cv=document.createElement("canvas");cv.width=ed.pg.w;cv.height=ed.pg.h;cv.getContext("2d").drawImage(ed.bmp,0,0);ed.c=Det.detect(cv,360).corners;drawEd()};
+$("eCancel").onclick=()=>{ed=null;show("vRev")};
+$("eOk").onclick=async()=>{busy("Straightening…");await tick();ed.pg.corners=ed.c;await makePreview(ed.pg);ed=null;busy(false);show("vRev");renderGrid()};
+window.addEventListener("resize",()=>{if(ed)drawEd()});
+
+/* export */
+$("bExport").onclick=()=>{$("xN").textContent=S.pages.length;$("xOut").innerHTML="";markX();show("vExp")};
+$("xBack").onclick=()=>show("vRev");
+function markX(){document.querySelectorAll("#xQ button").forEach(b=>b.classList.toggle("on",+b.dataset.q===S.q));document.querySelectorAll("#xF button").forEach(b=>b.classList.toggle("on",b.dataset.f===S.fmt));document.querySelectorAll("#xT button").forEach(b=>b.classList.toggle("on",b.dataset.t===S.typ));$("xT").parentElement.style.display=S.fmt==="pdf"?"none":""}
+document.querySelectorAll("#xQ button").forEach(b=>b.onclick=()=>{S.q=+b.dataset.q;save();markX()});
+document.querySelectorAll("#xF button").forEach(b=>b.onclick=()=>{S.fmt=b.dataset.f;save();markX()});
+document.querySelectorAll("#xT button").forEach(b=>b.onclick=()=>{S.typ=b.dataset.t;save();markX()});
+async function renderPage(pg,type){ // full size, tuned -> {blob,w,h}
+  const bmp=await createImageBitmap(pg.blob),c=document.createElement("canvas");c.width=pg.w;c.height=pg.h;c.getContext("2d").drawImage(bmp,0,0);
+  const full=c.getContext("2d").getImageData(0,0,pg.w,pg.h),[W,H]=pageSize(pg.corners,S.q),wi=warp(full.data,pg.w,pg.h,pg.corners,W,H),out=tune(wi,P());
+  const oc=document.createElement("canvas");oc.width=W;oc.height=H;oc.getContext("2d").putImageData(out,0,0);
+  const blob=await new Promise(r=>oc.toBlob(r,type==="png"?"image/png":"image/jpeg",.92));return{blob,w:W,h:H}}
+let outFiles=[];
+$("xGo").onclick=async()=>{
+  const base=($("xName").value||"omr_scan").replace(/[^\w\- ]+/g,"_"),pad=String(S.pages.length).length<2?2:String(S.pages.length).length,o=$("xOut");o.innerHTML="";outFiles=[];
+  try{
+    const imgs=[];for(let i=0;i<S.pages.length;i++){busy("Page "+(i+1)+" of "+S.pages.length+"…");await tick();imgs.push(await renderPage(S.pages[i],S.fmt==="pdf"?"jpg":S.typ))}
+    busy("Writing file…");await tick();
+    const ext=S.typ==="png"?"png":"jpg";let list=[];
+    if(S.fmt==="pdf"){const js=[];for(const m of imgs)js.push({data:new Uint8Array(await m.blob.arrayBuffer()),w:m.w,h:m.h});list=[{name:base+".pdf",blob:makePdf(js)}]}
+    else if(S.fmt==="zip"){const fs=[];for(let i=0;i<imgs.length;i++)fs.push({name:base+"_"+String(i+1).padStart(pad,"0")+"."+ext,data:new Uint8Array(await imgs[i].blob.arrayBuffer())});list=[{name:base+".zip",blob:makeZip(fs)}]}
+    else list=imgs.map((m,i)=>({name:base+"_"+String(i+1).padStart(pad,"0")+"."+ext,blob:m.blob}));
+    outFiles=list;busy(false);
+    list.forEach(f=>{const a=document.createElement("a");a.className="dl";a.href=URL.createObjectURL(f.blob);a.download=f.name;a.textContent="⬇ "+f.name+"  ("+(f.blob.size/1048576).toFixed(1)+" MB)";o.append(a)});
+    const first=o.querySelector("a");if(first&&list.length===1)first.click();
+    if(navigator.canShare&&navigator.canShare({files:list.map(f=>new File([f.blob],f.name,{type:f.blob.type}))}))$("xShare").style.display="";
+  }catch(e){busy(false);o.textContent="Could not create the file: "+e.message}};
+$("xShare").onclick=async()=>{try{await navigator.share({files:outFiles.map(f=>new File([f.blob],f.name,{type:f.blob.type}))})}catch(e){}};
+
+/* start */
+$("bAuto").textContent="Auto capture: "+(S.auto?"on":"off");$("bAuto").classList.toggle("on",S.auto);
+window.__scan={S,Det,warp,tune,makePdf,makeZip,addPage,pageSize};
+if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
+startCam();
+</script></body></html>
