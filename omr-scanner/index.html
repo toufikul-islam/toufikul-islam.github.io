@@ -82,7 +82,7 @@ a.dl{display:block;margin:6px 0}
  <div style="padding:14px;overflow:auto;flex:1">
   <h3 style="margin:0 0 8px">Save <span id="xN"></span> pages</h3>
   <div class="row"><label>Name</label><input id="xName" value="omr_scan" style="flex:1;padding:8px;border-radius:8px;border:0;background:#1e293b;color:#fff"></div>
-  <div class="row"><label>Size</label><div class="seg" id="xQ"><button data-q="1654">Standard 1654 px</button><button data-q="2200">High 2200 px</button></div></div>
+  <div class="row"><label>Size</label><div class="seg" id="xQ"><button data-q="1654">Standard 1654 px</button><button data-q="2200">High 2200 px</button><button data-q="2800">Very high 2800 px</button></div></div>
   <div class="row"><label>Format</label><div class="seg" id="xF"><button data-f="pdf">One PDF (all pages)</button><button data-f="zip">Separate images (ZIP)</button><button data-f="imgs">Separate images (one by one)</button></div></div>
   <div class="row"><label>Image type</label><div class="seg" id="xT"><button data-t="jpg">JPG (small)</button><button data-t="png">PNG (sharpest)</button></div></div>
   <div style="margin-top:10px"><button id="xGo" class="g">Create file</button> <button id="xShare" style="display:none">Share…</button></div>
@@ -97,16 +97,82 @@ a.dl{display:block;margin:6px 0}
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const S={pages:[],sel:-1,auto:true,mode:"omr",bright:0,contrast:100,sharp:45,flat:true,fmt:"pdf",q:1654,typ:"jpg",retake:-1};
+const S={pages:[],sel:-1,auto:true,mode:"omr",bright:0,contrast:100,sharp:60,flat:true,fmt:"pdf",q:2200,typ:"jpg",retake:-1};
 try{Object.assign(S,JSON.parse(localStorage.getItem("omrscan")||"{}"),{pages:[],sel:-1,retake:-1})}catch(e){}
 const save=()=>{try{localStorage.setItem("omrscan",JSON.stringify({auto:S.auto,mode:S.mode,bright:S.bright,contrast:S.contrast,sharp:S.sharp,flat:S.flat,fmt:S.fmt,q:S.q,typ:S.typ}))}catch(e){}};
 
 /* ---------------- page finding ---------------- */
 const Det=(()=>{
   let cv=null,g=null;
+
+  // ---- paper edges as straight lines (Hough), then the best 4-line rectangle ------------------------------
+  function lineQuad(src,W0,H0){
+    const S=320,sc=S/Math.max(W0,H0),w=Math.max(8,Math.round(W0*sc)),h=Math.max(8,Math.round(H0*sc));
+    const c=document.createElement("canvas");c.width=w;c.height=h;const g=c.getContext("2d",{willReadFrequently:true});g.drawImage(src,0,0,w,h);
+    const d=g.getImageData(0,0,w,h).data,n=w*h;let a=new Float32Array(n),b=new Float32Array(n);
+    for(let i=0;i<n;i++)a[i]=.299*d[4*i]+.587*d[4*i+1]+.114*d[4*i+2];
+    const sm=(r)=>{for(let y=0;y<h;y++){for(let x=0;x<w;x++){let t=0,k=0;for(let u=-r;u<=r;u++){const xx=x+u;if(xx>=0&&xx<w){t+=a[y*w+xx];k++}}b[y*w+x]=t/k}}
+      for(let x=0;x<w;x++){for(let y=0;y<h;y++){let t=0,k=0;for(let u=-r;u<=r;u++){const yy=y+u;if(yy>=0&&yy<h){t+=b[yy*w+x];k++}}a[y*w+x]=t/k}}};
+    sm(2);sm(2);                                          // blur: print and small marks vanish, paper edges stay
+    const gx=new Float32Array(n),gy=new Float32Array(n),mg=new Float32Array(n);const vals=[];
+    for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const i=y*w+x;
+      const ax=-a[i-w-1]+a[i-w+1]-2*a[i-1]+2*a[i+1]-a[i+w-1]+a[i+w+1],ay=-a[i-w-1]-2*a[i-w]-a[i-w+1]+a[i+w-1]+2*a[i+w]+a[i+w+1];
+      gx[i]=ax;gy[i]=ay;mg[i]=Math.hypot(ax,ay);vals.push(mg[i])}
+    vals.sort((p,q)=>p-q);const thr=Math.max(30,vals[Math.floor(vals.length*.90)]);
+    const D=Math.ceil(Math.hypot(w,h)),RB=2*D+1,TB=90,acc=new Float32Array(TB*RB),cs=[],sn=[];
+    for(let t=0;t<TB;t++){cs.push(Math.cos(t*2*Math.PI/180));sn.push(Math.sin(t*2*Math.PI/180))}
+    for(let y=1;y<h-1;y++)for(let x=1;x<w-1;x++){const i=y*w+x;if(mg[i]<thr)continue;
+      let phi=Math.atan2(gy[i],gx[i])*180/Math.PI;if(phi<0)phi+=180;if(phi>=180)phi-=180;const t0=Math.round(phi/2);
+      for(let dt=-3;dt<=3;dt++){let ang=(t0+dt)*2,flip=1;if(ang<0){ang+=180;flip=-1}else if(ang>=180){ang-=180;flip=-1}
+        const t=Math.round(ang/2)%TB,rho=flip*(x*Math.cos((t0+dt)*2*Math.PI/180)+y*Math.sin((t0+dt)*2*Math.PI/180));
+        const r=Math.round(rho)+D;if(r>=0&&r<RB)acc[t*RB+r]+=1}}
+    const minV=.17*S,peaks=[];
+    for(let t=0;t<TB;t++)for(let r=2;r<RB-2;r++){const v=acc[t*RB+r];if(v<minV)continue;let ok=true;
+      for(let dt=-4;dt<=4&&ok;dt++){const tt=(t+dt+TB)%TB;for(let dr=-4;dr<=4;dr++){const rr=r+dr;if(rr<0||rr>=RB)continue;const u=acc[tt*RB+rr];if(u>v||(u===v&&(dt<0||(dt===0&&dr<0)))){ok=false;break}}}
+      if(ok)peaks.push({th:t*2,rho:r-D,v})}
+    peaks.sort((p,q)=>q.v-p.v);const L=peaks.slice(0,22);
+    const angd=(p,q)=>{let x=Math.abs(p-q)%180;return x>90?180-x:x};
+    const inter=(p,q)=>{const a1=Math.cos(p.th*Math.PI/180),b1=Math.sin(p.th*Math.PI/180),a2=Math.cos(q.th*Math.PI/180),b2=Math.sin(q.th*Math.PI/180),det=a1*b2-a2*b1;
+      if(Math.abs(det)<.15)return null;return[(p.rho*b2-q.rho*b1)/det,(a1*q.rho-a2*p.rho)/det]};
+    const lum=(x,y)=>{x=Math.max(0,Math.min(w-1,Math.round(x)));y=Math.max(0,Math.min(h-1,Math.round(y)));const i=4*(y*w+x);return[d[i],d[i+1],d[i+2]]};
+    const support=(P,Q,cen)=>{let ex=Q[0]-P[0],ey=Q[1]-P[1];const len=Math.hypot(ex,ey);if(len<.15*S)return 0;let nx=-ey/len,ny=ex/len;
+      if((P[0]-cen[0])*nx+(P[1]-cen[1])*ny<0){nx=-nx;ny=-ny}let ok=0,tot=0;
+      for(let k=0;k<26;k++){const t=.04+.92*k/25,px=P[0]+ex*t,py=P[1]+ey*t;tot++;
+        if(px<2||py<2||px>w-3||py>h-3){ok++;continue}                    // paper touching the picture edge
+        const A=lum(px-nx*6,py-ny*6),B=lum(px+nx*6,py+ny*6),dist=Math.abs(A[0]-B[0])+Math.abs(A[1]-B[1])+Math.abs(A[2]-B[2]),lA=.299*A[0]+.587*A[1]+.114*A[2],lB=.299*B[0]+.587*B[1]+.114*B[2];
+        if(dist>34&&lA>lB-8)ok++}
+      return ok/tot};
+    let best=null;
+    for(let i=0;i<L.length;i++)for(let j=i+1;j<L.length;j++){
+      if(angd(L[i].th,L[j].th)>18)continue;if(Math.abs(L[i].rho-(L[i].th===L[j].th?L[j].rho:L[j].rho))<0.01&&angd(L[i].th,L[j].th)<2)continue;
+      for(let k=0;k<L.length;k++){if(k===i||k===j)continue;for(let l=k+1;l<L.length;l++){if(l===i||l===j)continue;
+        if(angd(L[k].th,L[l].th)>18)continue;const am=angd(L[i].th,L[k].th);if(am<62||am>90)continue;
+        const p=[inter(L[i],L[k]),inter(L[i],L[l]),inter(L[j],L[l]),inter(L[j],L[k])];if(p.some(q=>!q))continue;
+        const cen=[(p[0][0]+p[1][0]+p[2][0]+p[3][0])/4,(p[0][1]+p[1][1]+p[2][1]+p[3][1])/4];
+        // order around the centre; must be convex
+        const ord=p.map((q,m)=>({q,a:Math.atan2(q[1]-cen[1],q[0]-cen[0])})).sort((x,y)=>x.a-y.a).map(o=>o.q);
+        let cvx=true;for(let m=0;m<4;m++){const A=ord[m],B=ord[(m+1)%4],C=ord[(m+2)%4];if((B[0]-A[0])*(C[1]-B[1])-(B[1]-A[1])*(C[0]-B[0])<=0){cvx=false;break}}
+        if(!cvx)continue;
+        const area=Math.abs(ord.reduce((t,q,m)=>{const r=ord[(m+1)%4];return t+q[0]*r[1]-r[0]*q[1]},0))/2;if(area<.14*w*h||area>1.2*w*h)continue;
+        const dd=(u,v)=>Math.hypot(u[0]-v[0],u[1]-v[1]),e=[0,1,2,3].map(m=>dd(ord[m],ord[(m+1)%4])),asp=(e[0]+e[2])/(e[1]+e[3]);
+        const ar=Math.max(asp,1/asp);if(ar>1.9)continue;
+        if(ord.some(q=>q[0]<-.12*w||q[0]>1.12*w||q[1]<-.12*h||q[1]>1.12*h))continue;
+        const sup=[0,1,2,3].map(m=>support(ord[m],ord[(m+1)%4],cen)),mean=(sup[0]+sup[1]+sup[2]+sup[3])/4,mn=Math.min(...sup);
+        const score=mean+.25*mn+.5*Math.sqrt(area/(w*h));
+        if(!best||score>best.score)best={score,mean,mn,ord,area,ar}}}}
+    if(!best)return null;
+    // top-left first
+    let o=best.ord,m0=0,bs=1e9;o.forEach((q,m)=>{if(q[0]+q[1]<bs){bs=q[0]+q[1];m0=m}});o=[0,1,2,3].map(m=>o[(m0+m)%4]);
+    if((o[1][0]-o[0][0])*(o[3][1]-o[0][1])-(o[1][1]-o[0][1])*(o[3][0]-o[0][0])<0)o=[o[0],o[3],o[2],o[1]];
+    const k=1/sc,corners=o.map(q=>[q[0]*k,q[1]*k]);
+    const touch=corners.some(q=>q[0]<.004*W0||q[1]<.004*H0||q[0]>.996*W0||q[1]>.996*H0);
+    return{corners,mean:best.mean,mn:best.mn,ar:best.ar,area:best.area/(w*h),touch}}
   function detect(src,size){
     const W0=src.videoWidth||src.width,H0=src.videoHeight||src.height;
     if(!W0)return null;
+    try{const q=lineQuad(src,W0,H0);
+      if(q&&q.mn>=.4&&q.mean>=.62){const asp=q.ar,ok=q.mn>=.55&&q.mean>=.72&&asp>1.15&&asp<1.75&&q.area>.2;
+        return{corners:q.corners,found:true,good:ok,touch:q.touch,method:"lines"}}}catch(e){}
     const s=size/Math.max(W0,H0),w=Math.max(8,Math.round(W0*s)),h=Math.max(8,Math.round(H0*s));
     if(!cv){cv=document.createElement("canvas");g=cv.getContext("2d",{willReadFrequently:true})}
     cv.width=w;cv.height=h;g.drawImage(src,0,0,w,h);
@@ -203,7 +269,7 @@ function tune(img,P){ // img ImageData (warped page) -> ImageData after mode / w
   for(let i=0;i<256;i++){let v=(i-lo)*sc;v=(v-128)*k+128+br;lut[i]=v}
   const V=new Float32Array(n);
   for(let i=0;i<n;i++){const v=Math.min(255,Math.max(0,gray[i]*(gain?gain[i]:1)));V[i]=P.mode==="color"?v:lut[v|0]}
-  let amt=P.sharp/100,B=null;if(amt>0)B=boxBlur(V,w,h,Math.max(1,Math.round(w/900)));
+  let amt=P.sharp/100,B=null;if(amt>0)B=boxBlur(V,w,h,Math.max(1,Math.round(w/1500)));
   const out=new Uint8ClampedArray(n*4);
   for(let i=0;i<n;i++){
     let v=V[i];if(B)v+=amt*(v-B[i])*1.6;
@@ -310,11 +376,18 @@ async function loop(){
       }
     }
     const dt=performance.now()-t0;await new Promise(r=>setTimeout(r,Math.max(10,70-dt)))}}
+async function stillPhoto(){
+  try{if(!track||!window.ImageCapture)return null;const ic=new ImageCapture(track),blob=await ic.takePhoto();return await createImageBitmap(blob)}catch(e){return null}}
 async function capture(corners,isAuto){
   if(capturing)return;capturing=true;
   try{
     const f=$("flash");f.style.opacity=.7;setTimeout(()=>f.style.opacity=0,120);if(navigator.vibrate)navigator.vibrate(30);
-    const pg=await addPage(video,corners||null,S.retake);
+    let srcEl=video,cn=corners||null;
+    const still=await stillPhoto();                       // the camera's own full-size, focused photo: much clearer text than a video frame
+    if(still){const d2=Det.detect(still,200),ra=still.width/still.height,rv=video.videoWidth/video.videoHeight;
+      if(d2.found&&d2.good)cn=d2.corners;else if(cn&&Math.abs(ra/rv-1)<.03){const k=still.width/video.videoWidth;cn=cn.map(p=>[p[0]*k,p[1]*k])}else cn=null;
+      srcEl=still}
+    const pg=await addPage(srcEl,cn,S.retake);
     S.lastCap=pg.corners;armed=false;stable=0;
     if(S.retake>=0){S.sel=S.retake;S.retake=-1;stopCam();show("vRev");renderGrid();return}
     say("Page "+S.pages.length+" saved")
@@ -348,7 +421,7 @@ let rt=0;function retune(){syncOut();save();clearTimeout(rt);rt=setTimeout(()=>{
 $("sB").oninput=e=>{S.bright=+e.target.value;retune()};$("sC").oninput=e=>{S.contrast=+e.target.value;retune()};$("sS").oninput=e=>{S.sharp=+e.target.value;retune()};
 $("cFlat").onchange=e=>{S.flat=e.target.checked;retune()};
 document.querySelectorAll("#modes button").forEach(b=>b.onclick=()=>{S.mode=b.dataset.m;document.querySelectorAll("#modes button").forEach(x=>x.classList.toggle("on",x===b));retune()});
-$("bReset").onclick=()=>{S.bright=0;S.contrast=100;S.sharp=45;S.flat=true;S.mode="omr";renderGrid();retune()};
+$("bReset").onclick=()=>{S.bright=0;S.contrast=100;S.sharp=60;S.flat=true;S.mode="omr";renderGrid();retune()};
 $("bBack").onclick=()=>{show("vCam");armed=true;S.retake=-1;startCam()};
 $("bDel").onclick=()=>{S.pages.splice(S.sel,1);S.sel=Math.min(S.sel,S.pages.length-1);refreshCount();renderGrid()};
 $("bUp").onclick=()=>{const i=S.sel;if(i>0){[S.pages[i-1],S.pages[i]]=[S.pages[i],S.pages[i-1]];S.sel--;renderGrid()}};
@@ -385,7 +458,7 @@ async function renderPage(pg,type){ // full size, tuned -> {blob,w,h}
   const bmp=await createImageBitmap(pg.blob),c=document.createElement("canvas");c.width=pg.w;c.height=pg.h;c.getContext("2d").drawImage(bmp,0,0);
   const full=c.getContext("2d").getImageData(0,0,pg.w,pg.h),[W,H]=pageSize(pg.corners,S.q),wi=warp(full.data,pg.w,pg.h,pg.corners,W,H),out=tune(wi,P());
   const oc=document.createElement("canvas");oc.width=W;oc.height=H;oc.getContext("2d").putImageData(out,0,0);
-  const blob=await new Promise(r=>oc.toBlob(r,type==="png"?"image/png":"image/jpeg",.92));return{blob,w:W,h:H}}
+  const blob=await new Promise(r=>oc.toBlob(r,type==="png"?"image/png":"image/jpeg",.95));return{blob,w:W,h:H}}
 let outFiles=[];
 $("xGo").onclick=async()=>{
   const base=($("xName").value||"omr_scan").replace(/[^\w\- ]+/g,"_"),pad=String(S.pages.length).length<2?2:String(S.pages.length).length,o=$("xOut");o.innerHTML="";outFiles=[];
