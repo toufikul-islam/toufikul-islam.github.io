@@ -37,7 +37,7 @@ a.dl{display:block;margin:6px 0}
 <div class="view show" id="vCam">
  <div class="top">
   <button id="bAuto" class="on">Auto capture: on</button>
-  <button id="bTorch" style="display:none">Light</button>
+  <button id="bTorch" style="display:none">Light</button><button id="bStill" style="display:none">HD photo: off</button>
   <button id="bImport">From gallery</button>
   <span class="sp"></span>
   <button id="bDone" class="p">Pages <span id="nPages">0</span> ›</button>
@@ -97,20 +97,21 @@ a.dl{display:block;margin:6px 0}
 <script>
 "use strict";
 const $=id=>document.getElementById(id);
-const S={pages:[],sel:-1,auto:true,mode:"omr",bright:0,contrast:100,sharp:60,flat:true,fmt:"pdf",q:2200,typ:"jpg",retake:-1};
+const S={pages:[],sel:-1,auto:true,mode:"omr",bright:0,contrast:100,sharp:60,still:false,flat:true,fmt:"pdf",q:2200,typ:"jpg",retake:-1};
 try{Object.assign(S,JSON.parse(localStorage.getItem("omrscan")||"{}"),{pages:[],sel:-1,retake:-1})}catch(e){}
-const save=()=>{try{localStorage.setItem("omrscan",JSON.stringify({auto:S.auto,mode:S.mode,bright:S.bright,contrast:S.contrast,sharp:S.sharp,flat:S.flat,fmt:S.fmt,q:S.q,typ:S.typ}))}catch(e){}};
+const save=()=>{try{localStorage.setItem("omrscan",JSON.stringify({auto:S.auto,still:S.still,mode:S.mode,bright:S.bright,contrast:S.contrast,sharp:S.sharp,flat:S.flat,fmt:S.fmt,q:S.q,typ:S.typ}))}catch(e){}};
 
 /* ---------------- page finding ---------------- */
 const Det=(()=>{
   let cv=null,g=null;
 
   // ---- paper edges as straight lines (Hough), then the best 4-line rectangle ------------------------------
-  function lineQuad(src,W0,H0){
-    const S=320,sc=S/Math.max(W0,H0),w=Math.max(8,Math.round(W0*sc)),h=Math.max(8,Math.round(H0*sc));
+  function lineQuad(src,W0,H0,SS){
+    const S=SS||320,sc=S/Math.max(W0,H0),w=Math.max(8,Math.round(W0*sc)),h=Math.max(8,Math.round(H0*sc));
     const c=document.createElement("canvas");c.width=w;c.height=h;const g=c.getContext("2d",{willReadFrequently:true});g.drawImage(src,0,0,w,h);
     const d=g.getImageData(0,0,w,h).data,n=w*h;let a=new Float32Array(n),b=new Float32Array(n);
     for(let i=0;i<n;i++)a[i]=.299*d[4*i]+.587*d[4*i+1]+.114*d[4*i+2];
+    const gr=Float32Array.from(a);                         // sharp copy: the printing
     const sm=(r)=>{for(let y=0;y<h;y++){for(let x=0;x<w;x++){let t=0,k=0;for(let u=-r;u<=r;u++){const xx=x+u;if(xx>=0&&xx<w){t+=a[y*w+xx];k++}}b[y*w+x]=t/k}}
       for(let x=0;x<w;x++){for(let y=0;y<h;y++){let t=0,k=0;for(let u=-r;u<=r;u++){const yy=y+u;if(yy>=0&&yy<h){t+=b[yy*w+x];k++}}a[y*w+x]=t/k}}};
     sm(2);sm(2);                                          // blur: print and small marks vanish, paper edges stay
@@ -161,18 +162,34 @@ const Det=(()=>{
         const score=mean+.25*mn+.5*Math.sqrt(area/(w*h));
         if(!best||score>best.score)best={score,mean,mn,ord,area,ar}}}}
     if(!best)return null;
+    // margin rule: the printing inside the page must keep a margin from all 4 edges, else part of the page is cut off
+    const q4=best.ord;let inkN=0;const mg4=[0,0,0,0];
+    {const xs=q4.map(p=>p[0]),ys=q4.map(p=>p[1]),x0=Math.max(0,Math.floor(Math.min(...xs))),x1=Math.min(w-1,Math.ceil(Math.max(...xs))),y0=Math.max(0,Math.floor(Math.min(...ys))),y1=Math.min(h-1,Math.ceil(Math.max(...ys)));
+      const smp=[];for(let y=y0;y<=y1;y+=3)for(let x=x0;x<=x1;x+=3)smp.push(gr[y*w+x]);smp.sort((p,q)=>p-q);const paper=smp[Math.floor(smp.length*.8)]||200,cut=paper*.68;
+      const ln=[0,1,2,3].map(m=>{const A=q4[m],B=q4[(m+1)%4],ex=B[0]-A[0],ey=B[1]-A[1],L=Math.hypot(ex,ey);return[A,ex/L,ey/L]});
+      const cenx=(q4[0][0]+q4[1][0]+q4[2][0]+q4[3][0])/4,ceny=(q4[0][1]+q4[1][1]+q4[2][1]+q4[3][1])/4;
+      const sg=ln.map(([A,ux,uy])=>((cenx-A[0])*(-uy)+(ceny-A[1])*ux)>=0?1:-1);
+      for(let y=y0;y<=y1;y++)for(let x=x0;x<=x1;x++){if(gr[y*w+x]>=cut)continue;let inside=true;const dist=[0,0,0,0];
+        for(let m=0;m<4;m++){const[A,ux,uy]=ln[m],dd=((x-A[0])*(-uy)+(y-A[1])*ux)*sg[m];dist[m]=dd;if(dd<0){inside=false;break}}
+        if(!inside)continue;inkN++;for(let m=0;m<4;m++)if(dist[m]>=.016*S&&dist[m]<.04*S)mg4[m]++}}   // printing in the 1.6%-4% strip along a side = no margin there
+    const sideLen=[0,1,2,3].map(m=>Math.hypot(q4[(m+1)%4][0]-q4[m][0],q4[(m+1)%4][1]-q4[m][1]));
+    const dens=mg4.map((c,m)=>c/Math.max(1,sideLen[m]*.024*S));          // share of that strip that is printed
+    const margin=inkN>=120?Math.max(...dens):-1;
     // top-left first
     let o=best.ord,m0=0,bs=1e9;o.forEach((q,m)=>{if(q[0]+q[1]<bs){bs=q[0]+q[1];m0=m}});o=[0,1,2,3].map(m=>o[(m0+m)%4]);
     if((o[1][0]-o[0][0])*(o[3][1]-o[0][1])-(o[1][1]-o[0][1])*(o[3][0]-o[0][0])<0)o=[o[0],o[3],o[2],o[1]];
     const k=1/sc,corners=o.map(q=>[q[0]*k,q[1]*k]);
     const touch=corners.some(q=>q[0]<.004*W0||q[1]<.004*H0||q[0]>.996*W0||q[1]>.996*H0);
-    return{corners,mean:best.mean,mn:best.mn,ar:best.ar,area:best.area/(w*h),touch}}
+    return{corners,mean:best.mean,mn:best.mn,ar:best.ar,area:best.area/(w*h),touch,margin,ink:inkN}}
   function detect(src,size){
     const W0=src.videoWidth||src.width,H0=src.videoHeight||src.height;
     if(!W0)return null;
-    try{const q=lineQuad(src,W0,H0);
-      if(q&&q.mn>=.4&&q.mean>=.62){const asp=q.ar,ok=q.mn>=.55&&q.mean>=.72&&asp>1.15&&asp<1.75&&q.area>.2;
-        return{corners:q.corners,found:true,good:ok,touch:q.touch,method:"lines"}}}catch(e){}
+    try{const q=lineQuad(src,W0,H0,size>=300?320:240);
+      if(q&&q.mn>=.4&&q.mean>=.6){const asp=q.ar,shape=asp>1.15&&asp<1.75&&q.area>.2,
+          marginOK=q.margin<.09,                              // printing keeps a margin from every edge: the whole page is in view
+          cutOff=q.margin>=.09,
+          ok=shape&&!cutOff&&((q.mn>=.55&&q.mean>=.72)||(marginOK&&q.mn>=.4&&q.mean>=.6));
+        return{corners:q.corners,found:true,good:ok,touch:q.touch||cutOff,method:"lines",margin:q.margin,mn:q.mn,mean:q.mean}}}catch(e){}
     const s=size/Math.max(W0,H0),w=Math.max(8,Math.round(W0*s)),h=Math.max(8,Math.round(H0*s));
     if(!cv){cv=document.createElement("canvas");g=cv.getContext("2d",{willReadFrequently:true})}
     cv.width=w;cv.height=h;g.drawImage(src,0,0,w,h);
@@ -342,6 +359,7 @@ async function startCam(){
     stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"},width:{ideal:3840},height:{ideal:2160},focusMode:"continuous"},audio:false});
   }catch(e){say("Camera not available here. Use “From gallery” (or the phone camera) instead.");$("bNoCam").style.visibility="visible";return}
   video.srcObject=stream;await video.play().catch(()=>{});track=stream.getVideoTracks()[0];
+  if(window.ImageCapture){$("bStill").style.display="";$("bStill").textContent="HD photo: "+(S.still?"on (slower)":"off");$("bStill").classList.toggle("on",S.still)}
   try{const cap=track.getCapabilities&&track.getCapabilities();if(cap&&cap.torch)$("bTorch").style.display="";
     if(cap&&cap.focusMode&&cap.focusMode.includes("continuous"))await track.applyConstraints({advanced:[{focusMode:"continuous"}]})}catch(e){}
   say("Show the whole page");loopOn=true;loop()}
@@ -364,18 +382,18 @@ async function loop(){
         else{
           lostFor=0;const mv=movedAmount(lastC,res.corners);
           if(!armed&&movedAmount(S.lastCap||null,res.corners)>.12)armed=true;
-          if(res.good){stable=mv<.012?stable+1:1;lastC=res.corners}else{stable=0;lastC=res.corners}
-          const need=5;
-          if(!res.good)say(res.touch?"Move back: the whole page must be inside":"Fit the page inside the frame");
+          if(res.good){stable=mv<.02?stable+1:1;lastC=res.corners}else{stable=0;lastC=res.corners}
+          const need=3;
+          if(!res.good)say(res.touch?"Page edge is cut off: move back a little":"Fit the page inside the frame");
           else if(!armed)say("Captured. Show the next page");
-          else if(S.auto)say(stable>=need?"Hold still…":"Hold steady…");else say("Ready – press the button");
+          else if(S.auto)say("Hold steady…");else say("Ready – press the button");
           drawOverlay(res,Math.min(1,stable/need));
           if(S.auto&&armed&&res.good&&stable>=need)await capture(res.corners,true);
         }
         if(!res.found)drawOverlay(null,0)
       }
     }
-    const dt=performance.now()-t0;await new Promise(r=>setTimeout(r,Math.max(10,70-dt)))}}
+    const dt=performance.now()-t0;await new Promise(r=>setTimeout(r,Math.max(4,50-dt)))}}
 async function stillPhoto(){
   try{if(!track||!window.ImageCapture)return null;const ic=new ImageCapture(track),blob=await ic.takePhoto();return await createImageBitmap(blob)}catch(e){return null}}
 async function capture(corners,isAuto){
@@ -383,7 +401,7 @@ async function capture(corners,isAuto){
   try{
     const f=$("flash");f.style.opacity=.7;setTimeout(()=>f.style.opacity=0,120);if(navigator.vibrate)navigator.vibrate(30);
     let srcEl=video,cn=corners||null;
-    const still=await stillPhoto();                       // the camera's own full-size, focused photo: much clearer text than a video frame
+    const still=(S.still||(!isAuto&&S.stillManual))?await stillPhoto():null;                       // the camera's own full-size, focused photo: much clearer text than a video frame
     if(still){const d2=Det.detect(still,200),ra=still.width/still.height,rv=video.videoWidth/video.videoHeight;
       if(d2.found&&d2.good)cn=d2.corners;else if(cn&&Math.abs(ra/rv-1)<.03){const k=still.width/video.videoWidth;cn=cn.map(p=>[p[0]*k,p[1]*k])}else cn=null;
       srcEl=still}
@@ -394,6 +412,7 @@ async function capture(corners,isAuto){
   }finally{capturing=false}}
 $("shutter").onclick=()=>{if(!video.videoWidth){$("fCam").click();return}capture(null,false)};
 $("bAuto").onclick=()=>{S.auto=!S.auto;$("bAuto").textContent="Auto capture: "+(S.auto?"on":"off");$("bAuto").classList.toggle("on",S.auto);save()};
+$("bStill").onclick=()=>{S.still=!S.still;$("bStill").textContent="HD photo: "+(S.still?"on (slower)":"off");$("bStill").classList.toggle("on",S.still);save()};
 $("bTorch").onclick=async()=>{try{S.torch=!S.torch;await track.applyConstraints({advanced:[{torch:S.torch}]});$("bTorch").classList.toggle("on",S.torch)}catch(e){}};
 $("bImport").onclick=()=>$("fIn").click();$("bNoCam").onclick=()=>$("fCam").click();
 async function importFiles(files){
